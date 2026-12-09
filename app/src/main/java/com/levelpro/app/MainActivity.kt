@@ -1,35 +1,59 @@
 package com.levelpro.app
 
 import android.content.Context
+import android.content.Intent
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.os.Bundle
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import kotlin.math.*
 
+// ---------- sensor ----------
 private data class Gravity(val x: Float = 0f, val y: Float = 0f, val z: Float = 9.81f)
+
 private class GravitySource(context: Context) : SensorEventListener {
     private val manager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
     private val sensor = manager.getDefaultSensor(Sensor.TYPE_GRAVITY)
@@ -48,45 +72,126 @@ private class GravitySource(context: Context) : SensorEventListener {
         first = false
     }
 }
+
 private data class Angles(val x: Double, val y: Double, val plane: Double)
+
 private fun angles(g: Gravity): Angles = Angles(
     Math.toDegrees(atan2(g.x.toDouble(), hypot(g.y.toDouble(), g.z.toDouble()))),
     Math.toDegrees(atan2(g.y.toDouble(), hypot(g.x.toDouble(), g.z.toDouble()))),
     Math.toDegrees(atan2(hypot(g.x.toDouble(), g.y.toDouble()), g.z.toDouble()))
 )
-private data class Paints(val bg: Color, val panel: Color, val text: Color, val dim: Color, val glow: Color)
-private fun paints(t: String) = when (t) {
-    "light" -> Paints(Color(0xFFF5F7F8), Color(0xFFE0E7E9), Color(0xFF19292D), Color(0xFF61747B), Color(0xFF278052))
-    "blue" -> Paints(Color(0xFF0B2341), Color(0xFF1D4166), Color.White, Color(0xFFB1CDE5), Color(0xFF65D9FF))
-    else -> Paints(Color(0xFF11191D), Color(0xFF29363D), Color(0xFFF6F8F9), Color(0xFFAABBC2), Color(0xFFB9F16A))
+
+// ---------- look ----------
+private data class Palette(
+    val bg: Color, val panel: Color, val ink: Color, val dim: Color,
+    val line: Color, val accent: Color, val ok: Color, val onAccent: Color, val lightBars: Boolean
+)
+
+private fun palette(theme: String) = when (theme) {
+    "light" -> Palette(Color(0xFFF3F1EA), Color(0xFFE5E2D8), Color(0xFF1D1C19), Color(0xFF66635A),
+        Color(0xFFC8C4B7), Color(0xFFB36B00), Color(0xFF2B7A43), Color.White, true)
+    "blue", "night" -> Palette(Color(0xFF0C0505), Color(0xFF1B0B0A), Color(0xFFE2574B), Color(0xFF8A3A34),
+        Color(0xFF3B1714), Color(0xFFE2574B), Color(0xFFFF9A8A), Color(0xFF0C0505), false)
+    else -> Palette(Color(0xFF171715), Color(0xFF252523), Color(0xFFECE9E1), Color(0xFF8E8B81),
+        Color(0xFF3B3A36), Color(0xFFF0B03A), Color(0xFF86C98B), Color(0xFF171715), false)
 }
+
+private val tabular = TextStyle(fontFeatureSettings = "tnum")
+
+// ---------- activity ----------
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContent { LevelScreen() }
     }
 }
+
+// ---------- small pieces ----------
 @Composable
-private fun SmallChoice(value: String, selected: Boolean, paint: Paints, onClick: () -> Unit) {
-    Button(onClick = onClick, modifier = Modifier.height(38.dp),
-        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 1.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = if (selected) paint.glow else paint.bg)) {
-        Text(value, color = if (selected) paint.bg else paint.text, fontSize = 12.sp)
+private fun Segmented(items: List<String>, selected: Int, p: Palette, modifier: Modifier = Modifier, onSelect: (Int) -> Unit) {
+    Row(modifier.clip(RoundedCornerShape(10.dp)).background(p.panel).padding(3.dp)) {
+        items.forEachIndexed { i, t ->
+            val on = i == selected
+            Box(Modifier.weight(1f).clip(RoundedCornerShape(8.dp))
+                .background(if (on) p.bg else Color.Transparent)
+                .clickable { onSelect(i) }.padding(vertical = 10.dp),
+                contentAlignment = Alignment.Center) {
+                Text(t, color = if (on) p.ink else p.dim, fontSize = 13.sp,
+                    fontWeight = if (on) FontWeight.Medium else FontWeight.Normal, maxLines = 1)
+            }
+        }
     }
 }
+
+@Composable
+private fun TopIcon(kind: Int, p: Palette, description: String, onClick: () -> Unit) {
+    Box(Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).clickable(onClickLabel = description) { onClick() },
+        contentAlignment = Alignment.Center) {
+        Canvas(Modifier.size(22.dp)) {
+            val s = 1.8.dp.toPx()
+            if (kind == 0) { // records: list
+                for (i in 0..2) {
+                    val y = size.height * (0.2f + i * 0.3f)
+                    drawCircle(p.ink, 1.6.dp.toPx(), Offset(size.width * 0.1f, y))
+                    drawLine(p.ink, Offset(size.width * 0.3f, y), Offset(size.width * 0.95f, y), s, StrokeCap.Round)
+                }
+            } else { // settings: sliders
+                val ys = listOf(0.22f, 0.5f, 0.78f)
+                val ks = listOf(0.65f, 0.3f, 0.55f)
+                ys.forEachIndexed { i, fy ->
+                    val y = size.height * fy
+                    drawLine(p.ink, Offset(0f, y), Offset(size.width, y), s, StrokeCap.Round)
+                    drawCircle(p.bg, 3.6.dp.toPx(), Offset(size.width * ks[i], y))
+                    drawCircle(p.ink, 3.6.dp.toPx(), Offset(size.width * ks[i], y), style = Stroke(s))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SwitchRow(label: String, checked: Boolean, p: Palette, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable { onChange(!checked) }.padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(label, color = p.ink, fontSize = 15.sp)
+        Switch(checked = checked, onCheckedChange = null, colors = SwitchDefaults.colors(
+            checkedThumbColor = p.onAccent, checkedTrackColor = p.accent,
+            uncheckedThumbColor = p.dim, uncheckedTrackColor = p.panel, uncheckedBorderColor = p.line))
+    }
+}
+
+@Composable
+private fun SectionLabel(text: String, p: Palette) =
+    Text(text, color = p.dim, fontSize = 12.sp, modifier = Modifier.padding(top = 18.dp, bottom = 8.dp))
+
+// ---------- main screen ----------
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun LevelScreen() {
     val context = LocalContext.current
+    val view = LocalView.current
     val prefs = remember { context.getSharedPreferences("levelpro_settings", Context.MODE_PRIVATE) }
     val source = remember { GravitySource(context) }
     DisposableEffect(source) { source.start(); onDispose { source.stop() } }
+    val tone = remember { ToneGenerator(AudioManager.STREAM_MUSIC, 70) }
+    DisposableEffect(tone) { onDispose { tone.release() } }
+
     val ja = remember { Locale.getDefault().language == "ja" }
     fun tr(jp: String, en: String) = if (ja) jp else en
+
     var theme by remember { mutableStateOf(prefs.getString("theme", "dark") ?: "dark") }
     var font by remember { mutableIntStateOf(prefs.getInt("font", 1).coerceIn(0, 2)) }
     var hidden by remember { mutableStateOf(prefs.getBoolean("hidden", false)) }
-    var mode by remember { mutableIntStateOf(0) }
-    var settings by remember { mutableStateOf(false) }
+    var mode by remember { mutableIntStateOf(prefs.getInt("mode", 0).coerceIn(0, 2)) }
+    var unit by remember { mutableIntStateOf(prefs.getInt("unit", 0).coerceIn(0, 2)) }
+    var vibrate by remember { mutableStateOf(prefs.getBoolean("vibrate", true)) }
+    var beep by remember { mutableStateOf(prefs.getBoolean("beep", false)) }
+    var sens by remember { mutableIntStateOf(prefs.getInt("sens", 1).coerceIn(0, 2)) }
+    var records by remember {
+        mutableStateOf((prefs.getString("records", "") ?: "").split("\n").filter { it.isNotBlank() })
+    }
+    var sheet by remember { mutableIntStateOf(0) } // 0 none, 1 settings, 2 records
     var holding by remember { mutableStateOf(false) }
     var frozen by remember { mutableStateOf(Angles(0.0, 0.0, 0.0)) }
     var zeroing by remember { mutableStateOf(false) }
@@ -98,6 +203,16 @@ private fun LevelScreen() {
     var calibration by remember { mutableIntStateOf(-1) }
     var sampleX by remember { mutableDoubleStateOf(0.0) }
     var sampleY by remember { mutableDoubleStateOf(0.0) }
+
+    val p = palette(theme)
+    SideEffect {
+        val window = (view.context as? android.app.Activity)?.window
+        if (window != null) WindowCompat.getInsetsController(window, view).apply {
+            isAppearanceLightStatusBars = p.lightBars
+            isAppearanceLightNavigationBars = p.lightBars
+        }
+    }
+
     val raw = angles(source.gravity)
     val corrected = Angles(raw.x - biasX, raw.y - biasY, raw.plane)
     val measured = if (holding) frozen else corrected
@@ -108,95 +223,186 @@ private fun LevelScreen() {
         1 -> hypot(x, y)
         else -> measured.plane - if (zeroing) zeroPlane else 0.0
     }
-    val p = paints(theme)
-    MaterialTheme(colorScheme = if (theme == "light") lightColorScheme(primary = p.glow) else darkColorScheme(primary = p.glow)) {
-        Column(Modifier.fillMaxSize().background(p.bg).padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("LEVEL PRO", color = p.text, fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                Box {
-                    OutlinedButton(onClick = { settings = !settings }, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 3.dp)) {
-                        Text("⚙", fontSize = 22.sp, color = p.text)
-                    }
-                    DropdownMenu(expanded = settings, onDismissRequest = { settings = false },
-                        modifier = Modifier.width(265.dp).background(p.panel)) {
-                        Text(tr("クイック設定", "Quick settings"), Modifier.padding(14.dp), color = p.text, fontWeight = FontWeight.Bold)
-                        Text(tr("文字サイズ", "Text size"), Modifier.padding(start = 14.dp), color = p.text, fontSize = 12.sp)
-                        Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                            listOf("S", "M", "L").forEachIndexed { i, name ->
-                                SmallChoice(name, font == i, p) { font = i; prefs.edit().putInt("font", i).apply() }
-                            }
-                        }
-                        Spacer(Modifier.height(12.dp))
-                        Text(tr("カラー", "Color"), Modifier.padding(start = 14.dp), color = p.text, fontSize = 12.sp)
-                        Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                            listOf(Triple("dark", "黒", "Black"), Triple("light", "白", "White"), Triple("blue", "青", "Blue")).forEach { (key, jp, en) ->
-                                SmallChoice(tr(jp, en), theme == key, p) { theme = key; prefs.edit().putString("theme", key).apply() }
-                            }
-                        }
-                        DropdownMenuItem(
-                            text = { Text(tr("操作ボタンをすべて非表示", "Hide all controls"), fontSize = 13.sp) },
-                            trailingIcon = { Checkbox(checked = hidden, onCheckedChange = null) },
-                            onClick = { hidden = !hidden; prefs.edit().putBoolean("hidden", hidden).apply() })
-                        HorizontalDivider()
-                        DropdownMenuItem(text = { Text(tr("精度補正", "Calibrate")) },
-                            onClick = { settings = false; calibration = 0 })
-                    }
-                }
+    val isLevel = source.available && mode < 2 && abs(angle) < 0.25
+    LaunchedEffect(isLevel) {
+        if (isLevel) {
+            if (vibrate) {
+                @Suppress("DEPRECATION")
+                val vib = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                vib?.vibrate(VibrationEffect.createOneShot(40, VibrationEffect.DEFAULT_AMPLITUDE))
+            }
+            if (beep) tone.startTone(ToneGenerator.TONE_PROP_BEEP, 90)
+        }
+    }
+
+    val shownUnit = if (mode == 2) 0 else unit
+    val shown = when (shownUnit) {
+        1 -> tan(Math.toRadians(angle)) * 100.0
+        2 -> tan(Math.toRadians(angle)) * 1000.0
+        else -> angle
+    }.let { if (abs(it) < 0.05) 0.0 else it }
+    val unitText = listOf("°", "%", " mm/m")[shownUnit]
+    val numberText = if (source.available) String.format(Locale.US, "%.1f", shown) else "--.-"
+    val modeNames = listOf(tr("水準器", "Bar"), tr("丸型", "Bullseye"), tr("角度", "Angle"))
+
+    MaterialTheme(colorScheme = (if (theme == "light") lightColorScheme() else darkColorScheme())
+        .copy(primary = p.accent, surface = p.panel, onSurface = p.ink)) {
+        Column(Modifier.fillMaxSize().background(p.bg).systemBarsPadding().padding(horizontal = 20.dp)) {
+            // top bar
+            Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(tr("水平器・角度計", "Level"), color = p.dim, fontSize = 15.sp, modifier = Modifier.weight(1f).padding(start = 4.dp))
+                TopIcon(0, p, tr("記録", "Records")) { sheet = 2 }
+                TopIcon(1, p, tr("設定", "Settings")) { sheet = 1 }
             }
             if (!hidden) {
-                Spacer(Modifier.height(12.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(tr("水準器", "Bubble"), tr("丸型水平器", "Bullseye"), tr("角度計", "Angle")).forEachIndexed { i, title ->
-                        Box(Modifier.weight(1f)) {
-                            Button(onClick = { mode = i }, modifier = Modifier.fillMaxWidth(),
-                                contentPadding = PaddingValues(horizontal = 2.dp, vertical = 10.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = if (mode == i) p.panel else p.bg)) {
-                                Text(title, color = if (mode == i) p.glow else p.dim, fontSize = 11.sp, maxLines = 1)
-                            }
-                        }
-                    }
-                }
+                Spacer(Modifier.height(8.dp))
+                Segmented(modeNames, mode, p, Modifier.fillMaxWidth()) { mode = it; prefs.edit().putInt("mode", it).apply() }
             }
             Spacer(Modifier.weight(1f))
-            Graphic(mode, x, y, angle, p, Modifier.fillMaxWidth().height(230.dp))
-            Spacer(Modifier.height(25.dp))
-            Text(if (source.available) String.format(Locale.US, "%.1f°", angle) else "--.-°",
-                color = p.glow, fontSize = listOf(52, 76, 96)[font].sp, fontWeight = FontWeight.Bold,
-                maxLines = 1, textAlign = TextAlign.Center)
+            Graphic(mode, x, y, angle, isLevel, sens, p, Modifier.fillMaxWidth().height(250.dp))
+            Spacer(Modifier.weight(0.6f))
+            // reading
+            Row(Modifier.fillMaxWidth().clickable(enabled = mode < 2) {
+                unit = (unit + 1) % 3; prefs.edit().putInt("unit", unit).apply()
+            }, horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.Top) {
+                Text(numberText, color = if (isLevel) p.ok else p.ink, style = tabular,
+                    fontSize = listOf(64, 88, 112)[font].sp, fontWeight = FontWeight.Light, maxLines = 1)
+                if (source.available) Text(unitText, color = p.dim, fontSize = listOf(24, 30, 36)[font].sp,
+                    modifier = Modifier.padding(top = (listOf(14, 20, 26)[font]).dp, start = 4.dp))
+            }
             Text(when {
                 !source.available -> tr("センサーが利用できません", "Sensor unavailable")
-                holding -> "HOLD"
-                zeroing -> "ZERO"
+                holding -> tr("固定中", "Held")
+                isLevel -> tr("水平", "Level")
+                zeroing -> tr("ゼロ点を基準に測定中", "Relative to zero point")
+                mode < 2 -> tr("タップで単位を切り替え", "Tap to change unit")
                 else -> tr("測定中", "Measuring")
-            }, color = p.dim, fontSize = 13.sp)
+            }, color = if (isLevel) p.ok else p.dim, fontSize = 14.sp,
+                modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
             Spacer(Modifier.weight(1f))
             if (!hidden) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    listOf("ZERO", "HOLD", "CAL", "RESET").forEachIndexed { i, name ->
-                        OutlinedButton(onClick = {
+                HorizontalDivider(color = p.line)
+                Row(Modifier.fillMaxWidth().height(60.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val actions = listOf(
+                        (if (zeroing) tr("ゼロ解除", "Clear zero") else tr("ゼロ点", "Zero")) to false,
+                        (if (holding) tr("固定解除", "Release") else tr("固定", "Hold")) to holding,
+                        tr("記録", "Save") to false
+                    )
+                    actions.forEachIndexed { i, (label, active) ->
+                        Box(Modifier.weight(1f).fillMaxHeight().clickable {
                             when (i) {
-                                0 -> { zeroX = measured.x; zeroY = measured.y; zeroPlane = measured.plane; zeroing = true }
+                                0 -> if (zeroing) zeroing = false
+                                     else { zeroX = measured.x; zeroY = measured.y; zeroPlane = measured.plane; zeroing = true }
                                 1 -> { if (!holding) frozen = corrected; holding = !holding }
-                                2 -> calibration = 0
-                                3 -> { holding = false; zeroing = false }
+                                2 -> if (source.available) {
+                                    val stamp = SimpleDateFormat("M/d HH:mm", Locale.getDefault()).format(Date())
+                                    val line = "$stamp|${modeNames[mode]}|$numberText${unitText.trim()}"
+                                    records = (listOf(line) + records).take(100)
+                                    prefs.edit().putString("records", records.joinToString("\n")).apply()
+                                    Toast.makeText(context, tr("記録しました", "Saved"), Toast.LENGTH_SHORT).show()
+                                }
                             }
-                        }, modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(horizontal = 0.dp, vertical = 10.dp)) {
-                            Text(name, fontSize = 11.sp, color = p.text)
+                        }, contentAlignment = Alignment.Center) {
+                            Text(label, color = if (active) p.accent else p.ink, fontSize = 15.sp,
+                                fontWeight = if (active || i == 2) FontWeight.Medium else FontWeight.Normal)
+                        }
+                        if (i < actions.lastIndex) Box(Modifier.width(1.dp).height(24.dp).background(p.line))
+                    }
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+        }
+
+        // settings
+        if (sheet == 1) {
+            ModalBottomSheet(onDismissRequest = { sheet = 0 }, containerColor = p.bg, contentColor = p.ink,
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
+                    Text(tr("設定", "Settings"), color = p.ink, fontSize = 20.sp, fontWeight = FontWeight.Medium)
+                    SectionLabel(tr("テーマ", "Theme"), p)
+                    val themeKeys = listOf("dark", "light", "night")
+                    Segmented(listOf(tr("暗", "Dark"), tr("明", "Light"), tr("夜間", "Night")),
+                        themeKeys.indexOf(if (theme == "blue") "night" else theme).coerceAtLeast(0), p, Modifier.fillMaxWidth()) {
+                        theme = themeKeys[it]; prefs.edit().putString("theme", theme).apply()
+                    }
+                    SectionLabel(tr("文字サイズ", "Text size"), p)
+                    Segmented(listOf(tr("小", "S"), tr("中", "M"), tr("大", "L")), font, p, Modifier.fillMaxWidth()) {
+                        font = it; prefs.edit().putInt("font", it).apply()
+                    }
+                    SectionLabel(tr("気泡の感度", "Bubble sensitivity"), p)
+                    Segmented(listOf(tr("ゆるい", "Low"), tr("標準", "Normal"), tr("細かい", "High")), sens, p, Modifier.fillMaxWidth()) {
+                        sens = it; prefs.edit().putInt("sens", it).apply()
+                    }
+                    SectionLabel(tr("水平になったとき", "When level"), p)
+                    SwitchRow(tr("振動", "Vibrate"), vibrate, p) { vibrate = it; prefs.edit().putBoolean("vibrate", it).apply() }
+                    SwitchRow(tr("音", "Beep"), beep, p) { beep = it; prefs.edit().putBoolean("beep", it).apply() }
+                    SectionLabel(tr("表示", "Display"), p)
+                    SwitchRow(tr("操作ボタンを隠す", "Hide controls"), hidden, p) { hidden = it; prefs.edit().putBoolean("hidden", it).apply() }
+                    SectionLabel(tr("精度", "Accuracy"), p)
+                    Row(Modifier.fillMaxWidth().clickable { sheet = 0; calibration = 0 }.padding(vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(tr("2点補正（180°回転）", "Two-point calibration"), color = p.ink, fontSize = 15.sp)
+                        Text(if (biasX != 0.0 || biasY != 0.0) tr("補正済み", "Calibrated") else tr("未補正", "None"),
+                            color = p.dim, fontSize = 14.sp)
+                    }
+                    Text(tr("0.1°は表示の細かさで、精度の保証ではありません。ケースやカメラの出っ張りで誤差が出ます。安全に関わる測定には使わないでください。",
+                        "0.1° is display resolution, not guaranteed accuracy. Cases and camera bumps add error. Not for safety-critical use."),
+                        color = p.dim, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 14.dp))
+                }
+            }
+        }
+
+        // records
+        if (sheet == 2) {
+            ModalBottomSheet(onDismissRequest = { sheet = 0 }, containerColor = p.bg, contentColor = p.ink,
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(tr("記録", "Records"), color = p.ink, fontSize = 20.sp, fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f))
+                        if (records.isNotEmpty()) {
+                            TextButton(onClick = {
+                                val body = records.joinToString("\n") { it.split("|").joinToString("  ") }
+                                context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"; putExtra(Intent.EXTRA_TEXT, body)
+                                }, null))
+                            }) { Text(tr("共有", "Share"), color = p.accent) }
+                            TextButton(onClick = {
+                                records = emptyList(); prefs.edit().remove("records").apply()
+                            }) { Text(tr("全消去", "Clear"), color = p.dim) }
+                        }
+                    }
+                    if (records.isEmpty()) {
+                        Text(tr("まだ記録がありません。画面下の「記録」を押すと、いまの値を保存します。",
+                            "Nothing saved yet. Tap Save to keep the current reading."),
+                            color = p.dim, fontSize = 14.sp, modifier = Modifier.padding(vertical = 24.dp))
+                    } else {
+                        LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                            items(records) { line ->
+                                val parts = line.split("|")
+                                Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(parts.getOrElse(0) { "" }, color = p.dim, fontSize = 13.sp, style = tabular,
+                                        modifier = Modifier.width(96.dp))
+                                    Text(parts.getOrElse(1) { "" }, color = p.dim, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                                    Text(parts.getOrElse(2) { "" }, color = p.ink, fontSize = 18.sp, style = tabular)
+                                }
+                                HorizontalDivider(color = p.line)
+                            }
                         }
                     }
                 }
             }
-            Spacer(Modifier.height(10.dp))
         }
+
         if (calibration >= 0) {
             AlertDialog(onDismissRequest = { calibration = -1 },
-                title = { Text(tr("キャリブレーション", "Calibration")) },
+                containerColor = p.panel, titleContentColor = p.ink, textContentColor = p.ink,
+                title = { Text(tr("2点補正 ${calibration + 1}/2", "Calibration ${calibration + 1}/2")) },
                 text = { Text(if (calibration == 0)
-                    tr("スマホの画面を上にして、水平に近い安定した面に置いてください。静止後に測定します。",
-                        "Place the phone face-up on a stable, approximately level surface. Measure once still.")
-                    else tr("同じ面を接触させたまま、スマホをその場で180°回転させます。静止後に測定します。",
-                        "Rotate the phone 180° in place, keeping the same face against the surface. Measure once still.")) },
+                    tr("画面を上にして、水平に近い安定した面に置き、静止させてから「測定」を押してください。",
+                        "Place the phone face-up on a stable, nearly level surface, keep still, then tap Measure.")
+                    else tr("同じ面に置いたまま、スマホをその場で180°回して静止させ、もう一度「測定」を押してください。",
+                        "Rotate the phone 180° in place on the same surface, keep still, then tap Measure again.")) },
                 confirmButton = { TextButton(onClick = {
                     if (calibration == 0) {
                         sampleX = raw.x; sampleY = raw.y; calibration = 1
@@ -206,54 +412,98 @@ private fun LevelScreen() {
                         prefs.edit().putFloat("biasX", biasX.toFloat()).putFloat("biasY", biasY.toFloat()).apply()
                         zeroing = false; holding = false; calibration = -1
                     }
-                }) { Text(tr("測定", "Measure")) } },
-                dismissButton = { TextButton(onClick = { calibration = -1 }) { Text(tr("中止", "Cancel")) } })
+                }) { Text(tr("測定", "Measure"), color = p.accent) } },
+                dismissButton = { TextButton(onClick = { calibration = -1 }) { Text(tr("中止", "Cancel"), color = p.dim) } })
         }
     }
 }
+
+// ---------- drawing ----------
+private fun DrawScope.bubble(center: Offset, rx: Float, ry: Float, color: Color) {
+    drawOval(color, Offset(center.x - rx, center.y - ry), Size(rx * 2, ry * 2))
+    drawOval(Color.White.copy(alpha = 0.32f),
+        Offset(center.x - rx * 0.55f, center.y - ry * 0.62f), Size(rx * 0.7f, ry * 0.42f))
+}
+
 @Composable
-private fun Graphic(mode: Int, x: Double, y: Double, angle: Double, p: Paints, modifier: Modifier) {
+private fun Graphic(mode: Int, x: Double, y: Double, angle: Double, level: Boolean, sens: Int, p: Palette, modifier: Modifier) {
+    val tm = rememberTextMeasurer()
+    val fluid by animateColorAsState(if (level) p.ok else p.accent, label = "fluid")
+    val range = listOf(14.0, 8.0, 4.0)[sens]
     Canvas(modifier) {
         val cx = size.width / 2f
         val cy = size.height / 2f
-        val r = min(size.width * .38f, size.height * .44f)
         when (mode) {
-            0 -> {
-                val h = r * .52f
-                drawRoundRect(p.panel, Offset(cx - r, cy - h / 2), Size(2*r, h), CornerRadius(h/2))
-                drawRoundRect(p.glow, Offset(cx - r, cy - h / 2), Size(2*r, h), CornerRadius(h/2), style = Stroke(3.dp.toPx()))
-                drawLine(p.dim, Offset(cx - r*.20f, cy-h/2), Offset(cx-r*.20f,cy+h/2), 2.dp.toPx())
-                drawLine(p.dim, Offset(cx + r*.20f, cy-h/2), Offset(cx+r*.20f,cy+h/2), 2.dp.toPx())
-                val pos = (cx + (y*r/8).toFloat()).coerceIn(cx-r+h/2,cx+r-h/2)
-                drawCircle(p.glow, h*.37f, Offset(pos,cy))
-            }
-            1 -> {
-                drawCircle(p.panel,r)
-                drawCircle(p.glow,r,style=Stroke(2.dp.toPx()))
-                drawCircle(p.dim,r*.65f,style=Stroke(1.dp.toPx()))
-                drawCircle(p.dim,r*.32f,style=Stroke(1.dp.toPx()))
-                drawLine(p.dim,Offset(cx-r,cy),Offset(cx+r,cy),1.dp.toPx())
-                drawLine(p.dim,Offset(cx,cy-r),Offset(cx,cy+r),1.dp.toPx())
-                drawCircle(p.glow,r*.19f,Offset(cx+(x*r/9).toFloat().coerceIn(-r*.7f,r*.7f),
-                    cy+(y*r/9).toFloat().coerceIn(-r*.7f,r*.7f)))
-            }
-            else -> {
-                val bottom = cy+r*.5f
-                drawArc(p.glow,180f,180f,false,Offset(cx-r,bottom-r),Size(2*r,2*r),
-                    style=Stroke(3.dp.toPx(),cap=StrokeCap.Round))
-                drawLine(p.dim,Offset(cx-r,bottom),Offset(cx+r,bottom),2.dp.toPx())
-                for(i in 0..18) {
-                    val a=Math.toRadians((180-i*10).toDouble())
-                    val outer=Offset(cx+r*cos(a).toFloat(),bottom-r*sin(a).toFloat())
-                    val ri=if(i%3==0) r*.85f else r*.94f
-                    val inner=Offset(cx+ri*cos(a).toFloat(),bottom-ri*sin(a).toFloat())
-                    drawLine(p.dim,inner,outer,1.5.dp.toPx())
+            0 -> { // vial
+                val vw = size.width
+                val vh = 92.dp.toPx()
+                val left = cx - vw / 2
+                val top = cy - vh / 2
+                drawRoundRect(p.panel, Offset(left, top), Size(vw, vh), CornerRadius(vh / 2))
+                drawRoundRect(fluid.copy(alpha = 0.10f), Offset(left, top), Size(vw, vh), CornerRadius(vh / 2))
+                drawRoundRect(p.line, Offset(left, top), Size(vw, vh), CornerRadius(vh / 2), style = Stroke(2.dp.toPx()))
+                val bw = vh * 0.95f
+                val bh = vh * 0.5f
+                val gap = bw / 2 + 5.dp.toPx()
+                // graduation
+                for (i in -5..5) {
+                    val tx = cx + i * (vw / 2 - vh / 2) / 5.5f
+                    val len = if (i % 5 == 0) 0.22f else 0.12f
+                    drawLine(p.line, Offset(tx, top + 6.dp.toPx()), Offset(tx, top + 6.dp.toPx() + vh * len), 1.dp.toPx())
+                    drawLine(p.line, Offset(tx, top + vh - 6.dp.toPx()), Offset(tx, top + vh - 6.dp.toPx() - vh * len), 1.dp.toPx())
                 }
-                val a=Math.toRadians(180-angle.coerceIn(0.0,180.0))
-                drawLine(p.glow,Offset(cx,bottom),Offset(cx+r*.83f*cos(a).toFloat(),bottom-r*.83f*sin(a).toFloat()),
-                    4.dp.toPx(),cap=StrokeCap.Round)
-                drawCircle(p.glow,5.dp.toPx(),Offset(cx,bottom))
+                drawLine(p.ink.copy(alpha = 0.7f), Offset(cx - gap, top + 10.dp.toPx()), Offset(cx - gap, top + vh - 10.dp.toPx()), 2.dp.toPx())
+                drawLine(p.ink.copy(alpha = 0.7f), Offset(cx + gap, top + 10.dp.toPx()), Offset(cx + gap, top + vh - 10.dp.toPx()), 2.dp.toPx())
+                val travel = vw / 2 - bw / 2 - 6.dp.toPx()
+                val pos = (cx + (y / range * travel).toFloat()).coerceIn(cx - travel, cx + travel)
+                bubble(Offset(pos, cy), bw / 2, bh / 2, fluid)
+            }
+            1 -> { // bullseye
+                val r = min(size.width * 0.42f, size.height * 0.46f)
+                drawCircle(p.panel, r)
+                drawCircle(fluid.copy(alpha = 0.08f), r)
+                drawCircle(p.line, r, style = Stroke(2.dp.toPx()))
+                drawCircle(p.line, r * 0.66f, style = Stroke(1.dp.toPx()))
+                drawLine(p.line, Offset(cx - r, cy), Offset(cx + r, cy), 1.dp.toPx())
+                drawLine(p.line, Offset(cx, cy - r), Offset(cx, cy + r), 1.dp.toPx())
+                val br = r * 0.17f
+                drawCircle(p.ink.copy(alpha = 0.7f), br + 5.dp.toPx(), style = Stroke(2.dp.toPx()))
+                val lim = r - br - 6.dp.toPx()
+                val px = (x / range * lim * 0.9).toFloat()
+                val py = (y / range * lim * 0.9).toFloat()
+                val len = hypot(px, py)
+                val k = if (len > lim) lim / len else 1f
+                bubble(Offset(cx + px * k, cy + py * k), br, br, fluid)
+            }
+            else -> { // protractor
+                val r = min(size.width * 0.46f, size.height * 0.62f)
+                val base = cy + r * 0.5f
+                drawArc(p.line, 180f, 180f, false, Offset(cx - r, base - r), Size(2 * r, 2 * r), style = Stroke(2.dp.toPx()))
+                drawLine(p.line, Offset(cx - r, base), Offset(cx + r, base), 2.dp.toPx())
+                for (i in 0..36) {
+                    val deg = i * 5
+                    val a = Math.toRadians((180 - deg).toDouble())
+                    val len = when { deg % 30 == 0 -> 0.14f; deg % 10 == 0 -> 0.09f; else -> 0.05f }
+                    val outer = Offset(cx + r * cos(a).toFloat(), base - r * sin(a).toFloat())
+                    val inner = Offset(cx + r * (1 - len) * cos(a).toFloat(), base - r * (1 - len) * sin(a).toFloat())
+                    drawLine(if (deg % 30 == 0) p.dim else p.line, inner, outer, if (deg % 30 == 0) 2.dp.toPx() else 1.dp.toPx())
+                    if (deg % 30 == 0) {
+                        val lift = if (deg == 0 || deg == 180) -12.dp.toPx() else 0f
+                        label(tm, "$deg", Offset(cx + r * 0.68f * cos(a).toFloat(), base - r * 0.68f * sin(a).toFloat() - lift), p.dim)
+                    }
+                }
+                val a = Math.toRadians(180 - angle.coerceIn(0.0, 180.0))
+                val tip = Offset(cx + r * 0.86f * cos(a).toFloat(), base - r * 0.86f * sin(a).toFloat())
+                drawLine(p.accent, Offset(cx, base), tip, 3.dp.toPx(), StrokeCap.Round)
+                drawCircle(p.accent, 7.dp.toPx(), Offset(cx, base))
+                drawCircle(p.bg, 2.5.dp.toPx(), Offset(cx, base))
             }
         }
     }
+}
+
+private fun DrawScope.label(tm: TextMeasurer, text: String, center: Offset, color: Color) {
+    val style = TextStyle(color = color, fontSize = 11.sp, fontFeatureSettings = "tnum")
+    val m = tm.measure(text, style)
+    drawText(m, topLeft = Offset(center.x - m.size.width / 2f, center.y - m.size.height / 2f))
 }
