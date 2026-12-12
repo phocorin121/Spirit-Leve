@@ -54,6 +54,7 @@ import androidx.core.view.WindowCompat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import androidx.compose.ui.graphics.drawscope.rotate
 import kotlin.math.*
 
 // ---------- sensor ----------
@@ -189,7 +190,7 @@ private fun LevelScreen() {
     var theme by remember { mutableStateOf(prefs.getString("theme", "dark") ?: "dark") }
     var font by remember { mutableIntStateOf(prefs.getInt("font", 1).coerceIn(0, 2)) }
     var hidden by remember { mutableStateOf(prefs.getBoolean("hidden", false)) }
-    var mode by remember { mutableIntStateOf(prefs.getInt("mode", 0).coerceIn(0, 2)) }
+    var mode by remember { mutableIntStateOf(prefs.getInt("mode4", 0).coerceIn(0, 3)) }
     var unit by remember { mutableIntStateOf(prefs.getInt("unit", 0).coerceIn(0, 2)) }
     var vibrate by remember { mutableStateOf(prefs.getBoolean("vibrate", true)) }
     var beep by remember { mutableStateOf(prefs.getBoolean("beep", false)) }
@@ -225,11 +226,12 @@ private fun LevelScreen() {
     val x = measured.x - if (zeroing) zeroX else 0.0
     val y = measured.y - if (zeroing) zeroY else 0.0
     val angle = when (mode) {
-        0 -> y
-        1 -> hypot(x, y)
+        0 -> x            // horizontal bar: left/right tilt
+        1 -> y            // vertical bar: forward/back tilt
+        2 -> hypot(x, y)
         else -> measured.plane - if (zeroing) zeroPlane else 0.0
     }
-    val isLevel = source.available && mode < 2 && abs(angle) < 0.25
+    val isLevel = source.available && mode < 3 && abs(angle) < 0.25
     LaunchedEffect(isLevel) {
         if (isLevel) {
             if (vibrate) {
@@ -241,7 +243,7 @@ private fun LevelScreen() {
         }
     }
 
-    val shownUnit = if (mode == 2) 0 else unit
+    val shownUnit = if (mode == 3) 0 else unit
     val shown = when (shownUnit) {
         1 -> tan(Math.toRadians(angle)) * 100.0
         2 -> tan(Math.toRadians(angle)) * 1000.0
@@ -249,7 +251,7 @@ private fun LevelScreen() {
     }.let { if (abs(it) < 0.05) 0.0 else it }
     val unitText = listOf("°", "%", " mm/m")[shownUnit]
     val numberText = if (source.available) String.format(Locale.US, "%.1f", shown) else "--.-"
-    val modeNames = listOf(tr("水準器", "Bar"), tr("丸型", "Bullseye"), tr("角度", "Angle"))
+    val modeNames = listOf(tr("横型", "Horizontal"), tr("縦型", "Vertical"), tr("丸型", "Bullseye"), tr("角度", "Angle"))
 
     MaterialTheme(colorScheme = (if (theme == "light") lightColorScheme() else darkColorScheme())
         .copy(primary = p.accent, surface = p.panel, onSurface = p.ink)) {
@@ -262,13 +264,13 @@ private fun LevelScreen() {
             }
             if (!hidden) {
                 Spacer(Modifier.height(8.dp))
-                Segmented(modeNames, mode, p, Modifier.fillMaxWidth()) { mode = it; prefs.edit().putInt("mode", it).apply() }
+                Segmented(modeNames, mode, p, Modifier.fillMaxWidth()) { mode = it; prefs.edit().putInt("mode4", it).apply() }
             }
             Spacer(Modifier.weight(1f))
-            Graphic(mode, x, y, angle, isLevel, sens, p, Modifier.fillMaxWidth().height(250.dp))
+            Graphic(mode, x, y, angle, isLevel, sens, p, Modifier.fillMaxWidth().height(if (mode == 1) 330.dp else 250.dp))
             Spacer(Modifier.weight(0.6f))
             // reading
-            Row(Modifier.fillMaxWidth().clickable(enabled = mode < 2) {
+            Row(Modifier.fillMaxWidth().clickable(enabled = mode < 3) {
                 unit = (unit + 1) % 3; prefs.edit().putInt("unit", unit).apply()
             }, horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.Top) {
                 Text(numberText, color = if (isLevel) p.ok else p.ink, style = tabular,
@@ -281,7 +283,9 @@ private fun LevelScreen() {
                 holding -> tr("固定中", "Held")
                 isLevel -> tr("水平", "Level")
                 zeroing -> tr("ゼロ点を基準に測定中", "Relative to zero point")
-                mode < 2 -> tr("タップで単位を切り替え", "Tap to change unit")
+                mode == 0 -> tr("左右の傾きを測定・タップで単位切替", "Left/right tilt · tap to change unit")
+                mode == 1 -> tr("前後の傾きを測定・タップで単位切替", "Forward/back tilt · tap to change unit")
+                mode == 2 -> tr("タップで単位を切り替え", "Tap to change unit")
                 else -> tr("測定中", "Measuring")
             }, color = if (isLevel) p.ok else p.dim, fontSize = 14.sp,
                 modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
@@ -449,8 +453,9 @@ private fun Graphic(mode: Int, x: Double, y: Double, angle: Double, level: Boole
         val cx = size.width / 2f
         val cy = size.height / 2f
         when (mode) {
-            0 -> { // vial
-                val vw = size.width
+            0, 1 -> rotate(if (mode == 1) -90f else 0f, Offset(cx, cy)) { // vial (mode 1 is turned upright)
+                val v = if (mode == 1) y else x
+                val vw = if (mode == 1) size.height else size.width
                 val vh = 92.dp.toPx()
                 val left = cx - vw / 2
                 val top = cy - vh / 2
@@ -470,10 +475,10 @@ private fun Graphic(mode: Int, x: Double, y: Double, angle: Double, level: Boole
                 drawLine(p.ink.copy(alpha = 0.7f), Offset(cx - gap, top + 10.dp.toPx()), Offset(cx - gap, top + vh - 10.dp.toPx()), 2.dp.toPx())
                 drawLine(p.ink.copy(alpha = 0.7f), Offset(cx + gap, top + 10.dp.toPx()), Offset(cx + gap, top + vh - 10.dp.toPx()), 2.dp.toPx())
                 val travel = vw / 2 - bw / 2 - 6.dp.toPx()
-                val pos = (cx + (y / range * travel).toFloat()).coerceIn(cx - travel, cx + travel)
+                val pos = (cx + (v / range * travel).toFloat()).coerceIn(cx - travel, cx + travel)
                 bubble(Offset(pos, cy), bw / 2, bh / 2, fluid)
             }
-            1 -> { // bullseye
+            2 -> { // bullseye
                 val r = min(size.width * 0.42f, size.height * 0.46f)
                 drawCircle(p.panel, r)
                 drawCircle(fluid.copy(alpha = 0.08f), r)
@@ -485,7 +490,7 @@ private fun Graphic(mode: Int, x: Double, y: Double, angle: Double, level: Boole
                 drawCircle(p.ink.copy(alpha = 0.7f), br + 5.dp.toPx(), style = Stroke(2.dp.toPx()))
                 val lim = r - br - 6.dp.toPx()
                 val px = (x / range * lim * 0.9).toFloat()
-                val py = (y / range * lim * 0.9).toFloat()
+                val py = (-y / range * lim * 0.9).toFloat() // bubble rises to the high side
                 val len = hypot(px, py)
                 val k = if (len > lim) lim / len else 1f
                 bubble(Offset(cx + px * k, cy + py * k), br, br, fluid)
