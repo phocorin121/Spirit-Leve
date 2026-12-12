@@ -31,6 +31,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -95,11 +96,11 @@ private data class Palette(
 
 private fun palette(theme: String) = when (theme) {
     "light" -> Palette(Color(0xFFF3F1EA), Color(0xFFE5E2D8), Color(0xFF1D1C19), Color(0xFF66635A),
-        Color(0xFFC8C4B7), Color(0xFFB36B00), Color(0xFF2B7A43), Color.White, true)
+        Color(0xFFC8C4B7), Color(0xFF8FB82E), Color(0xFF1FB06A), Color.White, true)
     "blue", "night" -> Palette(Color(0xFF0C0505), Color(0xFF1B0B0A), Color(0xFFE2574B), Color(0xFF8A3A34),
         Color(0xFF3B1714), Color(0xFFE2574B), Color(0xFFFF9A8A), Color(0xFF0C0505), false)
     else -> Palette(Color(0xFF171715), Color(0xFF252523), Color(0xFFECE9E1), Color(0xFF8E8B81),
-        Color(0xFF3B3A36), Color(0xFFF0B03A), Color(0xFF86C98B), Color(0xFF171715), false)
+        Color(0xFF3B3A36), Color(0xFFB4DB3C), Color(0xFF3DE08C), Color(0xFF171715), false)
 }
 
 private val tabular = TextStyle(fontFeatureSettings = "tnum")
@@ -438,10 +439,33 @@ private fun LevelScreen() {
 }
 
 // ---------- drawing ----------
-private fun DrawScope.bubble(center: Offset, rx: Float, ry: Float, color: Color) {
-    drawOval(color, Offset(center.x - rx, center.y - ry), Size(rx * 2, ry * 2))
-    drawOval(Color.White.copy(alpha = 0.32f),
-        Offset(center.x - rx * 0.55f, center.y - ry * 0.62f), Size(rx * 0.7f, ry * 0.42f))
+private fun mix(a: Color, b: Color, t: Float) = androidx.compose.ui.graphics.lerp(a, b, t)
+
+/** Brushed-metal housing of the level. */
+private fun DrawScope.metalBody(tl: Offset, sz: Size, r: Float, base: Color) {
+    drawRoundRect(
+        Brush.verticalGradient(
+            0f to mix(base, Color.White, 0.20f), 0.45f to base, 1f to mix(base, Color.Black, 0.40f),
+            startY = tl.y, endY = tl.y + sz.height),
+        tl, sz, CornerRadius(r))
+    drawRoundRect(mix(base, Color.White, 0.30f).copy(alpha = 0.55f), tl, sz, CornerRadius(r), style = Stroke(1.2.dp.toPx()))
+}
+
+/** Liquid colour as seen through a cylindrical glass tube: dark rim, bright core. */
+private fun tubeBrush(fluid: Color, top: Float, bottom: Float) = Brush.verticalGradient(
+    0f to mix(fluid, Color.Black, 0.55f), 0.22f to mix(fluid, Color.Black, 0.12f), 0.48f to mix(fluid, Color.White, 0.28f),
+    0.72f to fluid, 1f to mix(fluid, Color.Black, 0.60f), startY = top, endY = bottom)
+
+/** The air bubble: a clear lens inside the liquid with a dark rim and a bright reflection. */
+private fun DrawScope.airBubble(c: Offset, rx: Float, ry: Float, fluid: Color) {
+    val tl = Offset(c.x - rx, c.y - ry)
+    drawOval(mix(fluid, Color.Black, 0.5f).copy(alpha = 0.28f), Offset(tl.x + 1.5.dp.toPx(), tl.y + 3.dp.toPx()), Size(rx * 2, ry * 2)) // soft shadow
+    drawOval(Brush.radialGradient(
+        listOf(mix(fluid, Color.White, 0.85f).copy(alpha = 0.92f), mix(fluid, Color.White, 0.45f).copy(alpha = 0.70f),
+            mix(fluid, Color.White, 0.10f).copy(alpha = 0.50f)),
+        center = Offset(c.x - rx * 0.25f, c.y - ry * 0.35f), radius = rx * 1.15f), tl, Size(rx * 2, ry * 2))
+    drawOval(mix(fluid, Color.Black, 0.65f).copy(alpha = 0.55f), tl, Size(rx * 2, ry * 2), style = Stroke(1.4.dp.toPx()))
+    drawOval(Color.White.copy(alpha = 0.75f), Offset(c.x - rx * 0.58f, c.y - ry * 0.68f), Size(rx * 0.62f, ry * 0.30f))
 }
 
 @Composable
@@ -456,44 +480,76 @@ private fun Graphic(mode: Int, x: Double, y: Double, angle: Double, level: Boole
             0, 1 -> rotate(if (mode == 1) -90f else 0f, Offset(cx, cy)) { // vial (mode 1 is turned upright)
                 val v = if (mode == 1) y else x
                 val vw = if (mode == 1) size.height else size.width
-                val vh = 92.dp.toPx()
+                val vh = 118.dp.toPx()
                 val left = cx - vw / 2
                 val top = cy - vh / 2
-                drawRoundRect(p.panel, Offset(left, top), Size(vw, vh), CornerRadius(vh / 2))
-                drawRoundRect(fluid.copy(alpha = 0.10f), Offset(left, top), Size(vw, vh), CornerRadius(vh / 2))
-                drawRoundRect(p.line, Offset(left, top), Size(vw, vh), CornerRadius(vh / 2), style = Stroke(2.dp.toPx()))
-                val bw = vh * 0.95f
-                val bh = vh * 0.5f
+                // housing
+                metalBody(Offset(left, top), Size(vw, vh), 22.dp.toPx(), p.panel)
+                // glass tube
+                val inset = 14.dp.toPx()
+                val tl = Offset(left + inset + 4.dp.toPx(), top + inset)
+                val ts = Size(vw - 2 * (inset + 4.dp.toPx()), vh - 2 * inset)
+                val tr = CornerRadius(ts.height / 2)
+                drawRoundRect(Color.Black.copy(alpha = 0.55f), Offset(tl.x - 2.dp.toPx(), tl.y - 2.dp.toPx()),
+                    Size(ts.width + 4.dp.toPx(), ts.height + 4.dp.toPx()), CornerRadius(ts.height / 2 + 2.dp.toPx())) // recess
+                drawRoundRect(tubeBrush(fluid, tl.y, tl.y + ts.height), tl, ts, tr)
+                // cylindrical shading toward both ends
+                drawRoundRect(Brush.horizontalGradient(
+                    0f to Color.Black.copy(alpha = 0.40f), 0.14f to Color.Transparent,
+                    0.86f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.40f),
+                    startX = tl.x, endX = tl.x + ts.width), tl, ts, tr)
+                // bubble
+                val bw = ts.height * 1.05f
+                val bh = ts.height * 0.56f
                 val gap = bw / 2 + 5.dp.toPx()
-                // graduation
-                for (i in -5..5) {
-                    val tx = cx + i * (vw / 2 - vh / 2) / 5.5f
-                    val len = if (i % 5 == 0) 0.22f else 0.12f
-                    drawLine(p.line, Offset(tx, top + 6.dp.toPx()), Offset(tx, top + 6.dp.toPx() + vh * len), 1.dp.toPx())
-                    drawLine(p.line, Offset(tx, top + vh - 6.dp.toPx()), Offset(tx, top + vh - 6.dp.toPx() - vh * len), 1.dp.toPx())
-                }
-                drawLine(p.ink.copy(alpha = 0.7f), Offset(cx - gap, top + 10.dp.toPx()), Offset(cx - gap, top + vh - 10.dp.toPx()), 2.dp.toPx())
-                drawLine(p.ink.copy(alpha = 0.7f), Offset(cx + gap, top + 10.dp.toPx()), Offset(cx + gap, top + vh - 10.dp.toPx()), 2.dp.toPx())
-                val travel = vw / 2 - bw / 2 - 6.dp.toPx()
+                val travel = ts.width / 2 - bw / 2 - 8.dp.toPx()
                 val pos = (cx + (v / range * travel).toFloat()).coerceIn(cx - travel, cx + travel)
-                bubble(Offset(pos, cy), bw / 2, bh / 2, fluid)
+                airBubble(Offset(pos, cy), bw / 2, bh / 2, fluid)
+                // the two printed lines on the glass
+                for (sx in listOf(-gap, gap)) {
+                    drawLine(Color.Black.copy(alpha = 0.78f), Offset(cx + sx, tl.y + 3.dp.toPx()), Offset(cx + sx, tl.y + ts.height - 3.dp.toPx()), 2.6.dp.toPx())
+                    drawLine(Color.White.copy(alpha = 0.22f), Offset(cx + sx + 2.dp.toPx(), tl.y + 5.dp.toPx()), Offset(cx + sx + 2.dp.toPx(), tl.y + ts.height - 5.dp.toPx()), 1.dp.toPx())
+                }
+                // glass reflections
+                drawRoundRect(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.34f), Color.White.copy(alpha = 0.02f)),
+                    startY = tl.y, endY = tl.y + ts.height * 0.4f),
+                    Offset(tl.x + ts.height * 0.35f, tl.y + 4.dp.toPx()), Size(ts.width - ts.height * 0.7f, ts.height * 0.30f), CornerRadius(ts.height * 0.15f))
+                drawRoundRect(Color.White.copy(alpha = 0.10f),
+                    Offset(tl.x + ts.height * 0.5f, tl.y + ts.height - 9.dp.toPx()), Size(ts.width - ts.height, 3.dp.toPx()), CornerRadius(2.dp.toPx()))
+                drawRoundRect(if (level) p.ok.copy(alpha = 0.9f) else Color.Black.copy(alpha = 0.5f), tl, ts, tr, style = Stroke(if (level) 2.5.dp.toPx() else 1.5.dp.toPx()))
+                // screws
+                for (sx in listOf(left + 9.dp.toPx(), left + vw - 9.dp.toPx())) {
+                    drawCircle(Color.Black.copy(alpha = 0.45f), 4.dp.toPx(), Offset(sx, cy))
+                    drawCircle(mix(p.panel, Color.White, 0.35f), 3.dp.toPx(), Offset(sx, cy - 0.5.dp.toPx()))
+                    drawLine(Color.Black.copy(alpha = 0.5f), Offset(sx - 2.dp.toPx(), cy + 1.dp.toPx()), Offset(sx + 2.dp.toPx(), cy - 1.dp.toPx()), 1.dp.toPx())
+                }
             }
             2 -> { // bullseye
-                val r = min(size.width * 0.42f, size.height * 0.46f)
-                drawCircle(p.panel, r)
-                drawCircle(fluid.copy(alpha = 0.08f), r)
-                drawCircle(p.line, r, style = Stroke(2.dp.toPx()))
-                drawCircle(p.line, r * 0.66f, style = Stroke(1.dp.toPx()))
-                drawLine(p.line, Offset(cx - r, cy), Offset(cx + r, cy), 1.dp.toPx())
-                drawLine(p.line, Offset(cx, cy - r), Offset(cx, cy + r), 1.dp.toPx())
-                val br = r * 0.17f
-                drawCircle(p.ink.copy(alpha = 0.7f), br + 5.dp.toPx(), style = Stroke(2.dp.toPx()))
-                val lim = r - br - 6.dp.toPx()
+                val R = min(size.width * 0.44f, size.height * 0.48f)
+                val c = Offset(cx, cy)
+                metalBody(Offset(cx - R, cy - R), Size(2 * R, 2 * R), R, p.panel)
+                val gr = R - 14.dp.toPx()
+                drawCircle(Color.Black.copy(alpha = 0.55f), gr + 2.dp.toPx(), c) // recess
+                drawCircle(Brush.radialGradient(
+                    0f to mix(fluid, Color.White, 0.28f), 0.55f to fluid, 1f to mix(fluid, Color.Black, 0.62f),
+                    center = Offset(cx - gr * 0.12f, cy - gr * 0.16f), radius = gr * 1.1f), gr, c)
+                val br = gr * 0.20f
+                val ring = br + 6.dp.toPx()
+                drawCircle(Color.Black.copy(alpha = 0.7f), ring, c, style = Stroke(2.6.dp.toPx()))
+                drawCircle(Color.White.copy(alpha = 0.20f), ring + 2.dp.toPx(), c, style = Stroke(1.dp.toPx()))
+                drawCircle(Color.Black.copy(alpha = 0.28f), gr * 0.62f, c, style = Stroke(1.dp.toPx()))
+                drawLine(Color.Black.copy(alpha = 0.22f), Offset(cx - gr, cy), Offset(cx + gr, cy), 1.dp.toPx())
+                drawLine(Color.Black.copy(alpha = 0.22f), Offset(cx, cy - gr), Offset(cx, cy + gr), 1.dp.toPx())
+                val lim = gr - br - 6.dp.toPx()
                 val px = (x / range * lim * 0.9).toFloat()
                 val py = (-y / range * lim * 0.9).toFloat() // bubble rises to the high side
                 val len = hypot(px, py)
                 val k = if (len > lim) lim / len else 1f
-                bubble(Offset(cx + px * k, cy + py * k), br, br, fluid)
+                airBubble(Offset(cx + px * k, cy + py * k), br, br, fluid)
+                // dome glass: soft shade toward the edge and a reflection
+                drawCircle(Brush.radialGradient(0.72f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.38f), center = c, radius = gr), gr, c)
+                drawArc(Color.White.copy(alpha = 0.34f), 200f, 62f, false, Offset(cx - gr * 0.86f, cy - gr * 0.86f), Size(gr * 1.72f, gr * 1.72f), style = Stroke(6.dp.toPx(), cap = StrokeCap.Round))
+                drawCircle(if (level) p.ok.copy(alpha = 0.9f) else Color.Black.copy(alpha = 0.5f), gr, c, style = Stroke(if (level) 2.5.dp.toPx() else 1.5.dp.toPx()))
             }
             else -> { // protractor
                 val r = min(size.width * 0.46f, size.height * 0.62f)
