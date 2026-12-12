@@ -203,7 +203,7 @@ private fun LevelScreen() {
     var theme by remember { mutableStateOf(prefs.getString("theme", "dark") ?: "dark") }
     var font by remember { mutableIntStateOf(prefs.getInt("font", 1).coerceIn(0, 2)) }
     var hidden by remember { mutableStateOf(prefs.getBoolean("hidden", false)) }
-    var mode by remember { mutableIntStateOf(prefs.getInt("mode4", 0).coerceIn(0, 3)) }
+    var mode by remember { mutableIntStateOf(prefs.getInt("mode4", 1).coerceIn(0, 3)) }
     var unit by remember { mutableIntStateOf(prefs.getInt("unit", 0).coerceIn(0, 2)) }
     var vibrate by remember { mutableStateOf(prefs.getBoolean("vibrate", true)) }
     var beep by remember { mutableStateOf(prefs.getBoolean("beep", false)) }
