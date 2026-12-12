@@ -35,7 +35,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
+import com.google.android.gms.ads.AdRequest
+import com.google.android.gms.ads.AdSize
+import com.google.android.gms.ads.AdView
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
@@ -103,6 +108,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        Ads.start(this)
         setContent { LevelScreen() }
     }
 }
@@ -300,6 +306,7 @@ private fun LevelScreen() {
                                     records = (listOf(line) + records).take(100)
                                     prefs.edit().putString("records", records.joinToString("\n")).apply()
                                     Toast.makeText(context, tr("記録しました", "Saved"), Toast.LENGTH_SHORT).show()
+                                    (context as? android.app.Activity)?.let { Ads.onRecordSaved(it) }
                                 }
                             }
                         }, contentAlignment = Alignment.Center) {
@@ -310,7 +317,7 @@ private fun LevelScreen() {
                     }
                 }
             }
-            Spacer(Modifier.height(4.dp))
+            BannerAd()
         }
 
         // settings
@@ -338,6 +345,14 @@ private fun LevelScreen() {
                     SwitchRow(tr("音", "Beep"), beep, p) { beep = it; prefs.edit().putBoolean("beep", it).apply() }
                     SectionLabel(tr("表示", "Display"), p)
                     SwitchRow(tr("操作ボタンを隠す", "Hide controls"), hidden, p) { hidden = it; prefs.edit().putBoolean("hidden", it).apply() }
+                    if (Ads.privacyOptionsRequired(context)) {
+                        SectionLabel(tr("広告", "Ads"), p)
+                        Row(Modifier.fillMaxWidth().clickable {
+                            (context as? android.app.Activity)?.let { Ads.showPrivacyOptions(it) }
+                        }.padding(vertical = 10.dp)) {
+                            Text(tr("広告のプライバシー設定", "Ad privacy settings"), color = p.ink, fontSize = 15.sp)
+                        }
+                    }
                     SectionLabel(tr("精度", "Accuracy"), p)
                     Row(Modifier.fillMaxWidth().clickable { sheet = 0; calibration = 0 }.padding(vertical = 10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween) {
@@ -506,4 +521,24 @@ private fun DrawScope.label(tm: TextMeasurer, text: String, center: Offset, colo
     val style = TextStyle(color = color, fontSize = 11.sp, fontFeatureSettings = "tnum")
     val m = tm.measure(text, style)
     drawText(m, topLeft = Offset(center.x - m.size.width / 2f, center.y - m.size.height / 2f))
+}
+
+// ---------- ads ----------
+/** Bottom banner. Its space is reserved up front so it never overlaps the controls or shifts the layout. */
+@Composable
+private fun BannerAd() {
+    val context = LocalContext.current
+    val widthDp = LocalConfiguration.current.screenWidthDp - 40 // screen minus the 20dp side padding
+    val size = remember(widthDp) { AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(context, widthDp) }
+    val adView = remember(size) {
+        AdView(context).apply {
+            setAdSize(size)
+            adUnitId = BuildConfig.BANNER_ID
+        }
+    }
+    DisposableEffect(adView) { onDispose { adView.destroy() } }
+    LaunchedEffect(adView, Ads.ready) { if (Ads.ready) adView.loadAd(AdRequest.Builder().build()) }
+    Box(Modifier.fillMaxWidth().height(size.height.dp), contentAlignment = Alignment.Center) {
+        if (Ads.ready) AndroidView(factory = { adView })
+    }
 }
