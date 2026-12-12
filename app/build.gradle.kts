@@ -4,9 +4,9 @@ plugins {
  id("org.jetbrains.kotlin.plugin.compose")
 }
 android {
- namespace = "com.levelpro.app"
+ namespace = "com.redif.levelpro"
  compileSdk = 35
- defaultConfig { applicationId = "com.levelpro.app"; minSdk = 26; targetSdk = 35; versionCode = 3; versionName = "1.2" }
+ defaultConfig { applicationId = "com.redif.levelpro"; minSdk = 26; targetSdk = 35; versionCode = 3; versionName = "1.2" }
  buildTypes { release { isMinifyEnabled = false } }
  compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
  kotlinOptions { jvmTarget = "17" }

@@ -1,4 +1,4 @@
-package com.levelpro.app
+package com.redif.levelpro
 
 import android.content.Context
 import android.content.Intent
