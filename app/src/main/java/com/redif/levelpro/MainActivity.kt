@@ -31,7 +31,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -80,13 +82,22 @@ private class GravitySource(context: Context) : SensorEventListener {
     }
 }
 
-private data class Angles(val x: Double, val y: Double, val plane: Double)
+private data class Angles(val x: Double, val y: Double, val plane: Double, val roll: Double)
 
 private fun angles(g: Gravity): Angles = Angles(
     Math.toDegrees(atan2(g.x.toDouble(), hypot(g.y.toDouble(), g.z.toDouble()))),
     Math.toDegrees(atan2(g.y.toDouble(), hypot(g.x.toDouble(), g.z.toDouble()))),
-    Math.toDegrees(atan2(hypot(g.x.toDouble(), g.y.toDouble()), g.z.toDouble()))
+    edgeAngle(g),
+    Math.toDegrees(atan2(g.y.toDouble(), g.x.toDouble())) - 90.0
 )
+
+/** Acute angle (0..90) between the phone's long edge and the horizon. NaN when the phone lies flat. */
+private fun edgeAngle(g: Gravity): Double {
+    if (hypot(g.x.toDouble(), g.y.toDouble()) < 2.5) return Double.NaN
+    val axis = 180.0 - Math.toDegrees(atan2(g.y.toDouble(), g.x.toDouble())) // long-edge direction, CCW from +x
+    val m = ((axis % 180.0) + 180.0) % 180.0
+    return if (m > 90.0) 180.0 - m else m
+}
 
 // ---------- look ----------
 private data class Palette(
@@ -123,6 +134,7 @@ private fun Segmented(items: List<String>, selected: Int, p: Palette, modifier: 
             val on = i == selected
             Box(Modifier.weight(1f).clip(RoundedCornerShape(8.dp))
                 .background(if (on) p.bg else Color.Transparent)
+                .drawBehind { if (on) drawRoundRect(p.accent.copy(alpha = 0.55f), cornerRadius = CornerRadius(8.dp.toPx()), style = Stroke(1.dp.toPx())) }
                 .clickable { onSelect(i) }.padding(vertical = 10.dp),
                 contentAlignment = Alignment.Center) {
                 Text(t, color = if (on) p.ink else p.dim, fontSize = 13.sp,
@@ -201,7 +213,7 @@ private fun LevelScreen() {
     }
     var sheet by remember { mutableIntStateOf(0) } // 0 none, 1 settings, 2 records
     var holding by remember { mutableStateOf(false) }
-    var frozen by remember { mutableStateOf(Angles(0.0, 0.0, 0.0)) }
+    var frozen by remember { mutableStateOf(Angles(0.0, 0.0, 0.0, 0.0)) }
     var zeroing by remember { mutableStateOf(false) }
     var zeroX by remember { mutableDoubleStateOf(0.0) }
     var zeroY by remember { mutableDoubleStateOf(0.0) }
@@ -222,7 +234,7 @@ private fun LevelScreen() {
     }
 
     val raw = angles(source.gravity)
-    val corrected = Angles(raw.x - biasX, raw.y - biasY, raw.plane)
+    val corrected = Angles(raw.x - biasX, raw.y - biasY, raw.plane, raw.roll)
     val measured = if (holding) frozen else corrected
     val x = measured.x - if (zeroing) zeroX else 0.0
     val y = measured.y - if (zeroing) zeroY else 0.0
@@ -244,19 +256,19 @@ private fun LevelScreen() {
         }
     }
 
-    val shownUnit = if (mode == 3) 0 else unit
+    val shownUnit = unit
     val shown = when (shownUnit) {
         1 -> tan(Math.toRadians(angle)) * 100.0
         2 -> tan(Math.toRadians(angle)) * 1000.0
         else -> angle
-    }.let { if (abs(it) < 0.05) 0.0 else it }
+    }.let { if (abs(it) < 0.05) 0.0 else it.coerceIn(-9999.0, 9999.0) }
     val unitText = listOf("°", "%", " mm/m")[shownUnit]
-    val numberText = if (source.available) String.format(Locale.US, "%.1f", shown) else "--.-"
+    val numberText = if (source.available && !angle.isNaN()) String.format(Locale.US, "%.1f", shown) else if (source.available) "--" else "--.-"
     val modeNames = listOf(tr("横型", "Horizontal"), tr("縦型", "Vertical"), tr("丸型", "Bullseye"), tr("角度", "Angle"))
 
     MaterialTheme(colorScheme = (if (theme == "light") lightColorScheme() else darkColorScheme())
         .copy(primary = p.accent, surface = p.panel, onSurface = p.ink)) {
-        Column(Modifier.fillMaxSize().background(p.bg).systemBarsPadding().padding(horizontal = 20.dp)) {
+        Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(mix(p.bg, Color.White, if (p.lightBars) 0f else 0.045f), p.bg, mix(p.bg, Color.Black, 0.25f)))).systemBarsPadding().padding(horizontal = 20.dp)) {
             // top bar
             Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(tr("水平器・角度計", "Level"), color = p.dim, fontSize = 15.sp, modifier = Modifier.weight(1f).padding(start = 4.dp))
@@ -268,10 +280,10 @@ private fun LevelScreen() {
                 Segmented(modeNames, mode, p, Modifier.fillMaxWidth()) { mode = it; prefs.edit().putInt("mode4", it).apply() }
             }
             Spacer(Modifier.weight(1f))
-            Graphic(mode, x, y, angle, isLevel, sens, p, Modifier.fillMaxWidth().height(if (mode == 1) 330.dp else 250.dp))
+            Graphic(mode, x, y, angle, isLevel, sens, p, Modifier.fillMaxWidth().height(if (mode == 1 || mode == 3) 330.dp else 250.dp), measuredRoll = measured.roll)
             Spacer(Modifier.weight(0.6f))
             // reading
-            Row(Modifier.fillMaxWidth().clickable(enabled = mode < 3) {
+            Row(Modifier.fillMaxWidth().clickable(enabled = true) {
                 unit = (unit + 1) % 3; prefs.edit().putInt("unit", unit).apply()
             }, horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.Top) {
                 Text(numberText, color = if (isLevel) p.ok else p.ink, style = tabular,
@@ -287,7 +299,8 @@ private fun LevelScreen() {
                 mode == 0 -> tr("左右の傾きを測定・タップで単位切替", "Left/right tilt · tap to change unit")
                 mode == 1 -> tr("前後の傾きを測定・タップで単位切替", "Forward/back tilt · tap to change unit")
                 mode == 2 -> tr("タップで単位を切り替え", "Tap to change unit")
-                else -> tr("測定中", "Measuring")
+                angle.isNaN() -> tr("スマホを立ててください（寝かせると測れません）", "Hold the phone upright (it can't measure lying flat)")
+                else -> tr("長い辺を測りたい面に当てて・タップで単位切替", "Press the long edge to the surface · tap to change unit")
             }, color = if (isLevel) p.ok else p.dim, fontSize = 14.sp,
                 modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
             Spacer(Modifier.weight(1f))
@@ -303,7 +316,7 @@ private fun LevelScreen() {
                         Box(Modifier.weight(1f).fillMaxHeight().clickable {
                             when (i) {
                                 0 -> if (zeroing) zeroing = false
-                                     else { zeroX = measured.x; zeroY = measured.y; zeroPlane = measured.plane; zeroing = true }
+                                     else { zeroX = measured.x; zeroY = measured.y; zeroPlane = if (measured.plane.isNaN()) 0.0 else measured.plane; zeroing = true }
                                 1 -> { if (!holding) frozen = corrected; holding = !holding }
                                 2 -> if (source.available) {
                                     val stamp = SimpleDateFormat("M/d HH:mm", Locale.getDefault()).format(Date())
@@ -469,7 +482,7 @@ private fun DrawScope.airBubble(c: Offset, rx: Float, ry: Float, fluid: Color) {
 }
 
 @Composable
-private fun Graphic(mode: Int, x: Double, y: Double, angle: Double, level: Boolean, sens: Int, p: Palette, modifier: Modifier) {
+private fun Graphic(mode: Int, x: Double, y: Double, angle: Double, level: Boolean, sens: Int, p: Palette, modifier: Modifier, measuredRoll: Double = 0.0) {
     val tm = rememberTextMeasurer()
     val fluid by animateColorAsState(if (level) p.ok else p.accent, label = "fluid")
     val range = listOf(14.0, 8.0, 4.0)[sens]
@@ -483,7 +496,9 @@ private fun Graphic(mode: Int, x: Double, y: Double, angle: Double, level: Boole
                 val vh = 118.dp.toPx()
                 val left = cx - vw / 2
                 val top = cy - vh / 2
-                // housing
+                // housing (with a soft drop shadow)
+                drawRoundRect(Color.Black.copy(alpha = 0.22f), Offset(left + 2.dp.toPx(), top + 10.dp.toPx()), Size(vw, vh), CornerRadius(22.dp.toPx()))
+                drawRoundRect(Color.Black.copy(alpha = 0.18f), Offset(left, top + 5.dp.toPx()), Size(vw, vh), CornerRadius(22.dp.toPx()))
                 metalBody(Offset(left, top), Size(vw, vh), 22.dp.toPx(), p.panel)
                 // glass tube
                 val inset = 14.dp.toPx()
@@ -498,6 +513,24 @@ private fun Graphic(mode: Int, x: Double, y: Double, angle: Double, level: Boole
                     0f to Color.Black.copy(alpha = 0.40f), 0.14f to Color.Transparent,
                     0.86f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.40f),
                     startX = tl.x, endX = tl.x + ts.width), tl, ts, tr)
+                // engraved scale on the metal: one tick per degree of tilt, longer every 5
+                run {
+                    val bwTmp = ts.height * 1.05f
+                    val travelTmp = ts.width / 2 - bwTmp / 2 - 8.dp.toPx()
+                    val perDeg = (travelTmp / range).toFloat()
+                    var d = -(range.toInt())
+                    while (d <= range.toInt()) {
+                        val tx = cx + d * perDeg
+                        val len = if (d % 5 == 0) 8.dp.toPx() else 4.dp.toPx()
+                        val ink = Color.Black.copy(alpha = if (d == 0) 0.85f else 0.6f)
+                        val hi = Color.White.copy(alpha = 0.16f)
+                        drawLine(ink, Offset(tx, top + 3.dp.toPx()), Offset(tx, top + 3.dp.toPx() + len), 1.2.dp.toPx())
+                        drawLine(hi, Offset(tx + 1.dp.toPx(), top + 3.dp.toPx()), Offset(tx + 1.dp.toPx(), top + 3.dp.toPx() + len), 0.8.dp.toPx())
+                        drawLine(ink, Offset(tx, top + vh - 3.dp.toPx()), Offset(tx, top + vh - 3.dp.toPx() - len), 1.2.dp.toPx())
+                        drawLine(hi, Offset(tx + 1.dp.toPx(), top + vh - 3.dp.toPx()), Offset(tx + 1.dp.toPx(), top + vh - 3.dp.toPx() - len), 0.8.dp.toPx())
+                        d += 1
+                    }
+                }
                 // bubble
                 val bw = ts.height * 1.05f
                 val bh = ts.height * 0.56f
@@ -527,6 +560,8 @@ private fun Graphic(mode: Int, x: Double, y: Double, angle: Double, level: Boole
             2 -> { // bullseye
                 val R = min(size.width * 0.44f, size.height * 0.48f)
                 val c = Offset(cx, cy)
+                drawCircle(Color.Black.copy(alpha = 0.22f), R, Offset(cx + 2.dp.toPx(), cy + 10.dp.toPx()))
+                drawCircle(Color.Black.copy(alpha = 0.18f), R, Offset(cx, cy + 5.dp.toPx()))
                 metalBody(Offset(cx - R, cy - R), Size(2 * R, 2 * R), R, p.panel)
                 val gr = R - 14.dp.toPx()
                 drawCircle(Color.Black.copy(alpha = 0.55f), gr + 2.dp.toPx(), c) // recess
@@ -551,28 +586,58 @@ private fun Graphic(mode: Int, x: Double, y: Double, angle: Double, level: Boole
                 drawArc(Color.White.copy(alpha = 0.34f), 200f, 62f, false, Offset(cx - gr * 0.86f, cy - gr * 0.86f), Size(gr * 1.72f, gr * 1.72f), style = Stroke(6.dp.toPx(), cap = StrokeCap.Round))
                 drawCircle(if (level) p.ok.copy(alpha = 0.9f) else Color.Black.copy(alpha = 0.5f), gr, c, style = Stroke(if (level) 2.5.dp.toPx() else 1.5.dp.toPx()))
             }
-            else -> { // protractor
-                val r = min(size.width * 0.46f, size.height * 0.62f)
-                val base = cy + r * 0.5f
-                drawArc(p.line, 180f, 180f, false, Offset(cx - r, base - r), Size(2 * r, 2 * r), style = Stroke(2.dp.toPx()))
-                drawLine(p.line, Offset(cx - r, base), Offset(cx + r, base), 2.dp.toPx())
-                for (i in 0..36) {
+            else -> { // angle: a dial with a phone that mirrors how the real phone is held
+                val R = min(size.width * 0.42f, size.height * 0.40f)
+                val c = Offset(cx, cy)
+                drawCircle(Color.Black.copy(alpha = 0.22f), R + 14.dp.toPx(), Offset(cx + 2.dp.toPx(), cy + 10.dp.toPx()))
+                metalBody(Offset(cx - R - 14.dp.toPx(), cy - R - 14.dp.toPx()), Size(2 * (R + 14.dp.toPx()), 2 * (R + 14.dp.toPx())), R + 14.dp.toPx(), p.panel)
+                drawCircle(Brush.radialGradient(listOf(mix(p.bg, Color.White, 0.07f), mix(p.bg, Color.Black, 0.35f)), center = c, radius = R), R, c)
+                drawCircle(Color.Black.copy(alpha = 0.6f), R, c, style = Stroke(2.dp.toPx()))
+                // ticks every 5 degrees, labels every 15 (folded to 0..90 on both sides)
+                for (i in 0 until 72) {
                     val deg = i * 5
-                    val a = Math.toRadians((180 - deg).toDouble())
-                    val len = when { deg % 30 == 0 -> 0.14f; deg % 10 == 0 -> 0.09f; else -> 0.05f }
-                    val outer = Offset(cx + r * cos(a).toFloat(), base - r * sin(a).toFloat())
-                    val inner = Offset(cx + r * (1 - len) * cos(a).toFloat(), base - r * (1 - len) * sin(a).toFloat())
-                    drawLine(if (deg % 30 == 0) p.dim else p.line, inner, outer, if (deg % 30 == 0) 2.dp.toPx() else 1.dp.toPx())
-                    if (deg % 30 == 0) {
-                        val lift = if (deg == 0 || deg == 180) -12.dp.toPx() else 0f
-                        label(tm, "$deg", Offset(cx + r * 0.68f * cos(a).toFloat(), base - r * 0.68f * sin(a).toFloat() - lift), p.dim)
+                    val a = Math.toRadians(deg.toDouble())
+                    val major = deg % 15 == 0
+                    val len = if (deg % 45 == 0) 0.15f else if (major) 0.11f else 0.06f
+                    val o = Offset(cx + R * 0.97f * cos(a).toFloat(), cy - R * 0.97f * sin(a).toFloat())
+                    val n = Offset(cx + R * (0.97f - len) * cos(a).toFloat(), cy - R * (0.97f - len) * sin(a).toFloat())
+                    drawLine(if (major) p.ink.copy(alpha = 0.85f) else p.dim.copy(alpha = 0.7f), n, o, if (major) 2.dp.toPx() else 1.dp.toPx())
+                    if (major) {
+                        val folded = ((deg % 180).let { if (it > 90) 180 - it else it })
+                        label(tm, "$folded", Offset(cx + R * 0.74f * cos(a).toFloat(), cy - R * 0.74f * sin(a).toFloat()), p.dim)
                     }
                 }
-                val a = Math.toRadians(180 - angle.coerceIn(0.0, 180.0))
-                val tip = Offset(cx + r * 0.86f * cos(a).toFloat(), base - r * 0.86f * sin(a).toFloat())
-                drawLine(p.accent, Offset(cx, base), tip, 3.dp.toPx(), StrokeCap.Round)
-                drawCircle(p.accent, 7.dp.toPx(), Offset(cx, base))
-                drawCircle(p.bg, 2.5.dp.toPx(), Offset(cx, base))
+                // horizon reference
+                drawLine(p.ink.copy(alpha = 0.35f), Offset(cx - R * 0.97f, cy), Offset(cx + R * 0.97f, cy), 1.5.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(8.dp.toPx(), 7.dp.toPx())))
+                run {
+                    val roll = if (angle.isNaN()) 0.0 else measuredRoll
+                    // arc between the horizon and the phone's long edge
+                    val axis = 180.0 - (roll + 90.0) // long-edge direction, CCW from +x
+                    val m = (((axis % 180.0) + 180.0) % 180.0).toFloat()
+                    val ar = R * 0.50f
+                    val topLeft = Offset(cx - ar, cy - ar)
+                    if (angle.isNaN()) Unit
+                    else if (m <= 90f) drawArc(p.accent.copy(alpha = 0.35f), 0f, -m, true, topLeft, Size(2 * ar, 2 * ar))
+                    else drawArc(p.accent.copy(alpha = 0.35f), 180f, 180f - m, true, topLeft, Size(2 * ar, 2 * ar))
+                    // the phone itself
+                    val pw = R * 0.62f
+                    val ph = R * 1.24f
+                    rotate(roll.toFloat(), c) {
+                        val tl = Offset(cx - pw / 2, cy - ph / 2)
+                        drawRoundRect(Color.Black.copy(alpha = 0.35f), Offset(tl.x + 3.dp.toPx(), tl.y + 6.dp.toPx()), Size(pw, ph), CornerRadius(pw * 0.2f))
+                        metalBody(tl, Size(pw, ph), pw * 0.2f, mix(p.panel, Color.White, 0.10f))
+                        val sc = 4.dp.toPx()
+                        drawRoundRect(Color(0xFF0B0B0A), Offset(tl.x + sc, tl.y + sc * 1.6f), Size(pw - 2 * sc, ph - sc * 3.2f), CornerRadius(pw * 0.14f))
+                        drawRoundRect(Brush.linearGradient(listOf(fluid.copy(alpha = 0.30f), Color.Transparent), Offset(tl.x, tl.y), Offset(tl.x + pw, tl.y + ph * 0.6f)),
+                            Offset(tl.x + sc, tl.y + sc * 1.6f), Size(pw - 2 * sc, ph - sc * 3.2f), CornerRadius(pw * 0.14f))
+                        drawCircle(Color(0xFF2A2A28), 2.2.dp.toPx(), Offset(cx, tl.y + sc * 1.6f + 8.dp.toPx())) // camera: the top of the phone
+                        drawRoundRect(fluid, Offset(cx - pw * 0.18f, tl.y + ph - sc * 1.6f - 6.dp.toPx()), Size(pw * 0.36f, 2.dp.toPx()), CornerRadius(1.dp.toPx()))
+                        // long edge highlighted: this is the edge that goes against the surface
+                        drawLine(fluid, Offset(tl.x + 0.5.dp.toPx(), tl.y + ph * 0.12f), Offset(tl.x + 0.5.dp.toPx(), tl.y + ph * 0.88f), 3.dp.toPx(), StrokeCap.Round)
+                    }
+                }
+                drawCircle(p.bg, 3.dp.toPx(), c)
             }
         }
     }
