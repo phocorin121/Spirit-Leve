@@ -8,6 +8,7 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.media.AudioManager
 import android.media.ToneGenerator
+import android.os.SystemClock
 import android.os.Bundle
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -31,6 +32,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.PathEffect
@@ -64,21 +66,41 @@ import kotlin.math.*
 private data class Gravity(val x: Float = 0f, val y: Float = 0f, val z: Float = 9.81f)
 
 private class GravitySource(context: Context) : SensorEventListener {
-    private val manager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
-    private val sensor = manager.getDefaultSensor(Sensor.TYPE_GRAVITY)
-        ?: manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+    private val manager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+    private val sensor: Sensor? = try {
+        manager?.getDefaultSensor(Sensor.TYPE_GRAVITY) ?: manager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+    } catch (e: Exception) { null }
     var gravity by mutableStateOf(Gravity()); private set
     var available by mutableStateOf(sensor != null); private set
+    /** The OS says the readings cannot be trusted right now. */
+    var unreliable by mutableStateOf(false); private set
+    /** The phone is being shaken or moved (only detectable when we fall back to the raw accelerometer). */
+    var shaky by mutableStateOf(false); private set
+    var startedMs by mutableLongStateOf(0L); private set
+    var lastEventMs by mutableLongStateOf(0L); private set
     private var first = true
-    fun start() { available = sensor != null && manager.registerListener(this, sensor!!, SensorManager.SENSOR_DELAY_GAME) }
-    fun stop() { manager.unregisterListener(this); first = true }
-    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+    private var deviation = 0f
+
+    fun start() {
+        startedMs = SystemClock.elapsedRealtime()
+        available = try {
+            sensor != null && manager != null && manager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME)
+        } catch (e: Exception) { false }
+    }
+    fun stop() { try { manager?.unregisterListener(this) } catch (e: Exception) { }; first = true }
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) { unreliable = accuracy == SensorManager.SENSOR_STATUS_UNRELIABLE }
     override fun onSensorChanged(event: SensorEvent) {
-        val alpha = if (first) 1f else 0.18f
         val v = event.values
+        if (v.size < 3 || v[0].isNaN() || v[1].isNaN() || v[2].isNaN()) return
+        val mag = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+        if (mag < 1f) return // free fall or a broken reading: keep the last good value
+        deviation = deviation * 0.8f + abs(mag - 9.81f) * 0.2f
+        shaky = deviation > 1.0f
+        val alpha = if (first) 1f else 0.18f
         gravity = Gravity(gravity.x + alpha * (v[0] - gravity.x),
             gravity.y + alpha * (v[1] - gravity.y), gravity.z + alpha * (v[2] - gravity.z))
         first = false
+        lastEventMs = SystemClock.elapsedRealtime()
     }
 }
 
@@ -197,9 +219,21 @@ private fun LevelScreen() {
     val view = LocalView.current
     val prefs = remember { context.getSharedPreferences("levelpro_settings", Context.MODE_PRIVATE) }
     val source = remember { GravitySource(context) }
-    DisposableEffect(source) { source.start(); onDispose { source.stop() } }
-    val tone = remember { ToneGenerator(AudioManager.STREAM_MUSIC, 70) }
-    DisposableEffect(tone) { onDispose { tone.release() } }
+    // run the sensor only while the screen is visible (saves battery, avoids stale data after returning)
+    DisposableEffect(source) {
+        val owner = context as? androidx.lifecycle.LifecycleOwner
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) source.start()
+            else if (e == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) source.stop()
+        }
+        if (owner == null) source.start() else owner.lifecycle.addObserver(observer)
+        onDispose { owner?.lifecycle?.removeObserver(observer); source.stop() }
+    }
+    var nowMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(500); nowMs = SystemClock.elapsedRealtime() } }
+    val stale = source.available && nowMs - maxOf(source.lastEventMs, source.startedMs) > 2500
+    val tone = remember { try { ToneGenerator(AudioManager.STREAM_MUSIC, 70) } catch (e: RuntimeException) { null } }
+    DisposableEffect(tone) { onDispose { tone?.release() } }
 
     val ja = remember { Locale.getDefault().language == "ja" }
     fun tr(jp: String, en: String) = if (ja) jp else en
@@ -249,7 +283,10 @@ private fun LevelScreen() {
         2 -> hypot(x, y)
         else -> (if (angleSub == 0) measured.plane else measured.tilt) - if (zeroing) zeroPlane else 0.0
     }
-    val isLevel = source.available && mode < 3 && abs(angle) < 0.25
+    val sensorOk = source.available && !stale && !source.unreliable
+    val valid = sensorOk && !angle.isNaN()
+    val isLevel = valid && !source.shaky && mode < 3 && abs(angle) < 0.25
+    val vialRange = listOf(14.0, 8.0, 4.0)[sens]
     LaunchedEffect(isLevel) {
         if (isLevel) {
             if (vibrate) {
@@ -257,7 +294,7 @@ private fun LevelScreen() {
                 val vib = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
                 vib?.vibrate(VibrationEffect.createOneShot(40, VibrationEffect.DEFAULT_AMPLITUDE))
             }
-            if (beep) tone.startTone(ToneGenerator.TONE_PROP_BEEP, 90)
+            if (beep) tone?.startTone(ToneGenerator.TONE_PROP_BEEP, 90)
         }
     }
 
@@ -268,7 +305,7 @@ private fun LevelScreen() {
         else -> angle
     }.let { if (abs(it) < 0.05) 0.0 else it.coerceIn(-9999.0, 9999.0) }
     val unitText = listOf("°", "%", " mm/m")[shownUnit]
-    val numberText = if (source.available && !angle.isNaN()) String.format(Locale.US, "%.1f", shown) else if (source.available) "--" else "--.-"
+    val numberText = if (sensorOk && !angle.isNaN()) String.format(Locale.US, "%.1f", shown) else if (source.available) "--" else "--.-"
     val modeNames = listOf(tr("横型", "Horizontal"), tr("縦型", "Vertical"), tr("丸型", "Bullseye"), tr("角度", "Angle"))
 
     MaterialTheme(colorScheme = (if (theme == "light") lightColorScheme() else darkColorScheme())
@@ -290,7 +327,7 @@ private fun LevelScreen() {
                 }
             }
             Spacer(Modifier.weight(1f))
-            Graphic(mode, x, y, angle, isLevel, sens, p, Modifier.fillMaxWidth().height(if (mode == 1 || mode == 3) 330.dp else 250.dp), measuredRoll = measured.roll, sub = angleSub, dirDeg = measured.dir)
+            Graphic(mode, x, y, angle, isLevel, sens, p, Modifier.alpha(if (sensorOk) 1f else 0.35f).fillMaxWidth().height(if (mode == 1 || mode == 3) 330.dp else 250.dp), measuredRoll = measured.roll, sub = angleSub, dirDeg = measured.dir)
             Spacer(Modifier.weight(0.6f))
             // reading
             Row(Modifier.fillMaxWidth().clickable(enabled = true) {
@@ -302,10 +339,14 @@ private fun LevelScreen() {
                     modifier = Modifier.padding(top = (listOf(14, 20, 26)[font]).dp, start = 4.dp))
             }
             Text(when {
-                !source.available -> tr("センサーが利用できません", "Sensor unavailable")
+                !source.available -> tr("この端末には傾きセンサーがないため、測定できません", "This device has no tilt sensor, so it cannot measure")
+                stale -> tr("センサーの値が届きません。アプリを開き直してください", "No sensor data. Please reopen the app")
+                source.unreliable -> tr("センサーが不安定です。平らな所に数秒置いてください", "Sensor unreliable. Rest the phone on a flat surface for a few seconds")
+                source.shaky && !holding -> tr("揺れています。動かさないでください", "Moving. Hold the phone still")
                 holding -> tr("固定中", "Held")
                 isLevel -> tr("水平", "Level")
                 zeroing -> tr("ゼロ点を基準に測定中", "Relative to zero point")
+                mode < 3 && abs(angle) > vialRange -> tr("傾きが大きいです（泡は端で止まります）", "Tilt is large (the bubble stops at the end)")
                 mode == 0 -> tr("左右の傾きを測定・タップで単位切替", "Left/right tilt · tap to change unit")
                 mode == 1 -> tr("前後の傾きを測定・タップで単位切替", "Forward/back tilt · tap to change unit")
                 mode == 2 -> tr("タップで単位を切り替え", "Tap to change unit")
@@ -329,7 +370,9 @@ private fun LevelScreen() {
                                 0 -> if (zeroing) zeroing = false
                                      else { zeroX = measured.x; zeroY = measured.y; zeroPlane = ((if (angleSub == 0) measured.plane else measured.tilt).takeUnless { it.isNaN() } ?: 0.0); zeroing = true }
                                 1 -> { if (!holding) frozen = corrected; holding = !holding }
-                                2 -> if (source.available) {
+                                2 -> if (!valid) {
+                                    Toast.makeText(context, tr("いまは測定できません", "Cannot measure right now"), Toast.LENGTH_SHORT).show()
+                                } else {
                                     val stamp = SimpleDateFormat("M/d HH:mm", Locale.getDefault()).format(Date())
                                     val line = "$stamp|${modeNames[mode]}|$numberText${unitText.trim()}"
                                     records = (listOf(line) + records).take(100)
@@ -389,6 +432,10 @@ private fun LevelScreen() {
                         Text(if (biasX != 0.0 || biasY != 0.0) tr("補正済み", "Calibrated") else tr("未補正", "None"),
                             color = p.dim, fontSize = 14.sp)
                     }
+                    SectionLabel(tr("測定のコツ", "Tips"), p)
+                    Text(tr("・平らな面で「ゼロ点」を押すと、その面を基準にできます。\n・ケースやカメラの出っ張りで、置いて測る角度がずれます。ゼロ点か2点補正で直せます。\n・スマホを動かしている間は、値が安定しません。止めてから読み取ってください。\n・磁石や金属は、このセンサーに影響しません。",
+                        "· Press Zero on a flat surface to use it as the reference.\n· Cases and camera bumps shift flat readings; fix with Zero or two-point calibration.\n· Readings settle only when the phone is still.\n· Magnets and metal do not affect this sensor."),
+                        color = p.dim, fontSize = 13.sp, lineHeight = 19.sp)
                     Text(tr("0.1°は表示の細かさで、精度の保証ではありません。ケースやカメラの出っ張りで誤差が出ます。安全に関わる測定には使わないでください。",
                         "0.1° is display resolution, not guaranteed accuracy. Cases and camera bumps add error. Not for safety-critical use."),
                         color = p.dim, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 14.dp))
@@ -511,6 +558,7 @@ private fun Graphic(mode: Int, x: Double, y: Double, angle: Double, level: Boole
                 drawRoundRect(Color.Black.copy(alpha = 0.22f), Offset(left + 2.dp.toPx(), top + 10.dp.toPx()), Size(vw, vh), CornerRadius(22.dp.toPx()))
                 drawRoundRect(Color.Black.copy(alpha = 0.18f), Offset(left, top + 5.dp.toPx()), Size(vw, vh), CornerRadius(22.dp.toPx()))
                 metalBody(Offset(left, top), Size(vw, vh), 22.dp.toPx(), p.panel)
+                drawLine(Color.White.copy(alpha = 0.22f), Offset(left + 22.dp.toPx(), top + 1.6.dp.toPx()), Offset(left + vw - 22.dp.toPx(), top + 1.6.dp.toPx()), 1.dp.toPx())
                 // glass tube
                 val inset = 14.dp.toPx()
                 val tl = Offset(left + inset + 4.dp.toPx(), top + inset)
@@ -518,7 +566,11 @@ private fun Graphic(mode: Int, x: Double, y: Double, angle: Double, level: Boole
                 val tr = CornerRadius(ts.height / 2)
                 drawRoundRect(Color.Black.copy(alpha = 0.55f), Offset(tl.x - 2.dp.toPx(), tl.y - 2.dp.toPx()),
                     Size(ts.width + 4.dp.toPx(), ts.height + 4.dp.toPx()), CornerRadius(ts.height / 2 + 2.dp.toPx())) // recess
+                if (level) for ((w, a) in listOf(14f to 0.07f, 9f to 0.12f, 5f to 0.20f))
+                    drawRoundRect(p.ok.copy(alpha = a), Offset(tl.x - w.dp.toPx() / 2, tl.y - w.dp.toPx() / 2),
+                        Size(ts.width + w.dp.toPx(), ts.height + w.dp.toPx()), CornerRadius(ts.height / 2 + w.dp.toPx() / 2), style = Stroke(w.dp.toPx()))
                 drawRoundRect(tubeBrush(fluid, tl.y, tl.y + ts.height), tl, ts, tr)
+                drawRoundRect(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.38f), Color.Transparent), startY = tl.y, endY = tl.y + ts.height * 0.38f), tl, ts, tr)
                 // cylindrical shading toward both ends
                 drawRoundRect(Brush.horizontalGradient(
                     0f to Color.Black.copy(alpha = 0.40f), 0.14f to Color.Transparent,
@@ -548,6 +600,7 @@ private fun Graphic(mode: Int, x: Double, y: Double, angle: Double, level: Boole
                 val gap = bw / 2 + 5.dp.toPx()
                 val travel = ts.width / 2 - bw / 2 - 8.dp.toPx()
                 val pos = (cx + (v / range * travel).toFloat()).coerceIn(cx - travel, cx + travel)
+                if (level) drawCircle(Brush.radialGradient(listOf(p.ok.copy(alpha = 0.55f), Color.Transparent), center = Offset(pos, cy), radius = bw * 0.8f), bw * 0.8f, Offset(pos, cy))
                 airBubble(Offset(pos, cy), bw / 2, bh / 2, fluid)
                 // the two printed lines on the glass
                 for (sx in listOf(-gap, gap)) {
@@ -560,7 +613,9 @@ private fun Graphic(mode: Int, x: Double, y: Double, angle: Double, level: Boole
                     Offset(tl.x + ts.height * 0.35f, tl.y + 4.dp.toPx()), Size(ts.width - ts.height * 0.7f, ts.height * 0.30f), CornerRadius(ts.height * 0.15f))
                 drawRoundRect(Color.White.copy(alpha = 0.10f),
                     Offset(tl.x + ts.height * 0.5f, tl.y + ts.height - 9.dp.toPx()), Size(ts.width - ts.height, 3.dp.toPx()), CornerRadius(2.dp.toPx()))
-                drawRoundRect(if (level) p.ok.copy(alpha = 0.9f) else Color.Black.copy(alpha = 0.5f), tl, ts, tr, style = Stroke(if (level) 2.5.dp.toPx() else 1.5.dp.toPx()))
+                drawRoundRect(if (level) Brush.verticalGradient(listOf(p.ok, p.ok), tl.y, tl.y + ts.height)
+                    else Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.75f), Color.White.copy(alpha = 0.18f)), tl.y, tl.y + ts.height),
+                    tl, ts, tr, style = Stroke(if (level) 2.5.dp.toPx() else 2.dp.toPx()))
                 // screws
                 for (sx in listOf(left + 9.dp.toPx(), left + vw - 9.dp.toPx())) {
                     drawCircle(Color.Black.copy(alpha = 0.45f), 4.dp.toPx(), Offset(sx, cy))
@@ -575,6 +630,17 @@ private fun Graphic(mode: Int, x: Double, y: Double, angle: Double, level: Boole
                 drawCircle(Color.Black.copy(alpha = 0.18f), R, Offset(cx, cy + 5.dp.toPx()))
                 metalBody(Offset(cx - R, cy - R), Size(2 * R, 2 * R), R, p.panel)
                 val gr = R - 14.dp.toPx()
+                // engraved bezel ticks every 15 degrees
+                for (i in 0 until 24) {
+                    val a = Math.toRadians(i * 15.0)
+                    val len = if (i % 6 == 0) 7.dp.toPx() else 4.dp.toPx()
+                    val o = Offset(cx + (R - 3.dp.toPx()) * cos(a).toFloat(), cy - (R - 3.dp.toPx()) * sin(a).toFloat())
+                    val n = Offset(cx + (R - 3.dp.toPx() - len) * cos(a).toFloat(), cy - (R - 3.dp.toPx() - len) * sin(a).toFloat())
+                    drawLine(Color.Black.copy(alpha = 0.6f), n, o, 1.3.dp.toPx())
+                    drawLine(Color.White.copy(alpha = 0.14f), Offset(n.x + 1.dp.toPx(), n.y + 1.dp.toPx()), Offset(o.x + 1.dp.toPx(), o.y + 1.dp.toPx()), 0.8.dp.toPx())
+                }
+                if (level) for ((w, a) in listOf(16f to 0.06f, 10f to 0.11f, 5f to 0.20f))
+                    drawCircle(p.ok.copy(alpha = a), gr + w.dp.toPx() / 2, c, style = Stroke(w.dp.toPx()))
                 drawCircle(Color.Black.copy(alpha = 0.55f), gr + 2.dp.toPx(), c) // recess
                 drawCircle(Brush.radialGradient(
                     0f to mix(fluid, Color.White, 0.28f), 0.55f to fluid, 1f to mix(fluid, Color.Black, 0.62f),
@@ -592,10 +658,15 @@ private fun Graphic(mode: Int, x: Double, y: Double, angle: Double, level: Boole
                 val len = hypot(px, py)
                 val k = if (len > lim) lim / len else 1f
                 airBubble(Offset(cx + px * k, cy + py * k), br, br, fluid)
+                if (level) drawCircle(Brush.radialGradient(listOf(p.ok.copy(alpha = 0.5f), Color.Transparent), center = c, radius = br * 3f), br * 3f, c)
+                drawCircle(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.30f), Color.Transparent), cy - gr, cy), gr, c)
                 // dome glass: soft shade toward the edge and a reflection
                 drawCircle(Brush.radialGradient(0.72f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.38f), center = c, radius = gr), gr, c)
                 drawArc(Color.White.copy(alpha = 0.34f), 200f, 62f, false, Offset(cx - gr * 0.86f, cy - gr * 0.86f), Size(gr * 1.72f, gr * 1.72f), style = Stroke(6.dp.toPx(), cap = StrokeCap.Round))
-                drawCircle(if (level) p.ok.copy(alpha = 0.9f) else Color.Black.copy(alpha = 0.5f), gr, c, style = Stroke(if (level) 2.5.dp.toPx() else 1.5.dp.toPx()))
+                drawArc(Color.White.copy(alpha = 0.12f), 20f, 50f, false, Offset(cx - gr * 0.88f, cy - gr * 0.88f), Size(gr * 1.76f, gr * 1.76f), style = Stroke(3.dp.toPx(), cap = StrokeCap.Round))
+                drawCircle(if (level) Brush.verticalGradient(listOf(p.ok, p.ok), cy - gr, cy + gr)
+                    else Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.75f), Color.White.copy(alpha = 0.18f)), cy - gr, cy + gr),
+                    gr, c, style = Stroke(if (level) 2.5.dp.toPx() else 2.dp.toPx()))
             }
             else -> if (sub == 1) { // angle, phone lying on a surface: side view of a ramp + arrow to the low side
                 val a = angle.coerceIn(0.0, 90.0).toFloat()
